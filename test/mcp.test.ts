@@ -23,7 +23,7 @@ const deal = db.prepare(`INSERT INTO deals (id, source, chain, zone, item_name, 
   sold_by, is_sale, fetched_at, valid_to) VALUES (?, 'flipp', 'aldi', '75024', ?, ?, ?, ?, ?, 'package', 1, 0, '2999-01-01T00:00:00Z')`);
 deal.run('t:thighs', 'Boneless Chicken Thighs', 'meat', 'meat', 1.99, 3.49);
 deal.run('t:apples', 'Honeycrisp Apples', 'produce', 'produce', 0.99, 1.29);
-db.prepare('INSERT INTO lists (id, body, updated_at) VALUES (?, ?, ?)').run('default', JSON.stringify([{ id: 'x', item: 'Eggs', qty: 1 }]), now);
+db.prepare('INSERT INTO lists (id, body, updated_at) VALUES (?, ?, ?)').run('default', JSON.stringify([{ id: 'x', title: 'Eggs', qty: 1 }]), now);
 
 const call = async (name: string, args = {}) => {
   const res: any = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
@@ -48,16 +48,23 @@ test('tools/list exposes the deal tools without their implementations', async ()
 });
 
 test('search_deals filters by words, defaults to the last-used ZIP, and sorts by % off', async () => {
-  const chicken = JSON.parse((await call('search_deals', { query: 'chicken thigh' })).text);
-  assert.equal(chicken.zip, '75024');
-  assert.equal(chicken.matched, 1);
-  assert.equal(chicken.deals[0].item, 'Boneless Chicken Thighs');
-  assert.equal(chicken.deals[0].store, 'ALDI');
-  assert.equal(chicken.deals[0].percentOff, 43);
-  const all = JSON.parse((await call('search_deals', {})).text);
-  assert.deepEqual(all.deals.map((d: any) => d.item), ['Boneless Chicken Thighs', 'Honeycrisp Apples']);
-  const cheap = JSON.parse((await call('search_deals', { max_price: 1 })).text);
-  assert.deepEqual(cheap.deals.map((d: any) => d.item), ['Honeycrisp Apples']);
+  const chicken = (await call('search_deals', { query: 'chicken thigh' })).text;
+  assert.match(chicken, /^ZIP 75024, 10 mi: 1 match, showing 1/);
+  assert.match(chicken, /- Boneless Chicken Thighs \| ALDI 0mi \| \$1\.99\/\S+ \(reg \$3\.49, 43% off\)/);
+  const all = (await call('search_deals', {})).text.split('\n').slice(1);
+  assert.deepEqual(all.map((l) => l.split(' | ')[0]), ['- Boneless Chicken Thighs', '- Honeycrisp Apples']);
+  const cheap = (await call('search_deals', { max_price: 1 })).text;
+  assert.ok(cheap.includes('Honeycrisp') && !cheap.includes('Chicken'));
+});
+
+test('a query ranks real ingredient matches above brand-name hits', async () => {
+  db.prepare(`INSERT INTO deals (id, source, chain, zone, item_name, category, dept, sale_price, regular_price, sold_by, is_sale, fetched_at, valid_to, canonical)
+    VALUES ('t:tuna', 'flipp', 'aldi', '75024', 'Chicken of the Sea Tuna', 'pantry', 'pantry', 1, 4, 'package', 1, 0, '2999-01-01T00:00:00Z', NULL)`).run();
+  db.prepare("UPDATE deals SET canonical = 'chicken thighs' WHERE id = 't:thighs'").run();
+  const lines = (await call('search_deals', { query: 'chicken' })).text.split('\n').slice(1);
+  assert.match(lines[0], /Boneless Chicken Thighs/); // 43% off beats the tuna's 75% off because it's real chicken
+  assert.match(lines[1], /Chicken of the Sea/);
+  db.prepare("DELETE FROM deals WHERE id = 't:tuna'").run();
 });
 
 test('bad arguments come back as tool errors, not protocol errors', async () => {
@@ -68,12 +75,13 @@ test('bad arguments come back as tool errors, not protocol errors', async () => 
   assert.equal(missing.error.code, -32602);
 });
 
-test('shopping list and happy hours are readable', async () => {
-  assert.equal(JSON.parse((await call('get_shopping_list')).text).items[0].item, 'Eggs');
-  assert.deepEqual(JSON.parse((await call('get_watches')).text).items, []);
-  const hh = JSON.parse((await call('happy_hours_and_specials', { query: 'margarita', limit: 3 })).text);
-  assert.ok(hh.matched > 0 && hh.venues.length <= 3);
-  const overview = JSON.parse((await call('deals_overview')).text);
-  assert.equal(overview.totalDeals, 2);
-  assert.equal(overview.dealsByStore.ALDI, 2);
+test('list, watches, overview and happy hours answer in short text', async () => {
+  assert.equal((await call('get_shopping_list')).text, 'Shopping list (1, 0 checked off):\n- Eggs');
+  assert.equal((await call('get_watches')).text, 'Watches: empty.');
+  const hh = (await call('happy_hours_and_specials', { query: 'margarita', limit: 3 })).text.split('\n');
+  assert.match(hh[0], /^\d+ venues, showing 3/);
+  assert.equal(hh.length, 4);
+  const overview = (await call('deals_overview')).text;
+  assert.match(overview, /75024, 10 mi: 2 deals\./);
+  assert.match(overview, /By store: ALDI 2/);
 });

@@ -16,6 +16,7 @@ import { getJob, isStale, startIngest, trackZip } from './ingest.ts';
 import { CHAINS } from './sources/types.ts';
 import { DEPARTMENTS } from './departments.ts';
 import { diningSnapshot, startDiningRefresh } from './dining/service.ts';
+import { matchCount, minMatches, parseQuery, wantsCheapest } from './search.ts';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const RADII = [5, 10, 15, 25];
@@ -27,11 +28,15 @@ type Tool = { name: string; description: string; inputSchema: object; run: (a: A
 // ---------- argument helpers ----------
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 const num = (v: unknown) => (v == null || v === '' ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined);
-const words = (q: string | undefined) => (q ? q.toLowerCase().split(/[^a-z0-9$%.]+/).filter(Boolean) : []);
-const matches = (text: string, ws: string[]) => {
-  const t = text.toLowerCase();
-  return ws.every((w) => t.includes(w) || (w.endsWith('s') && t.includes(w.slice(0, -1))));
-};
+
+/** Items matching a search (see search.ts), best matches first; ties keep their order. No query keeps everything. */
+function searchItems<T>(items: T[], query: unknown, text: (x: T) => string) {
+  const terms = parseQuery(str(query));
+  if (!terms.length) return { terms, hits: items.map((item) => ({ item, score: 0 })) };
+  const need = minMatches(terms);
+  const hits = items.map((item) => ({ item, score: matchCount(terms, text(item)) })).filter((h) => h.score >= need);
+  return { terms, hits: hits.sort((x, y) => y.score - x.score) };
+}
 
 /** The ZIP the app was last used with, so the agent doesn't need to know it. */
 function defaultZip(): string {
@@ -50,27 +55,33 @@ async function area(a: Args) {
 }
 
 const zipProps = {
-  zip: { type: 'string', description: '5-digit ZIP code. Defaults to the ZIP last used in the Ad Week app.' },
-  radius: { type: 'number', enum: RADII, description: 'Store search radius in miles (default 10).' },
+  zip: { type: 'string', description: '5-digit ZIP (default: last used in the app)' },
+  radius: { type: 'number', enum: RADII, description: 'Miles (default 10)' },
 };
+
+// ---------- compact text output ----------
+// Answers are one line per result in plain text, not JSON: small local models often have a 16k-token
+// context, and JSON keys and indentation used to cost several times more tokens for the same facts.
+const money = (n: number) => `$${n.toFixed(2)}`;
+const shortDate = (iso: string | null | undefined) => (iso ? `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}` : null);
+const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+const limitOf = (v: unknown, dflt: number, max: number) => Math.min(max, Math.max(1, Math.round(num(v) ?? dflt)));
 
 // ---------- tools ----------
 const TOOLS: Tool[] = [
   {
     name: 'search_deals',
-    description: "Search this week's grocery sale prices from local weekly ads (Kroger, Tom Thumb, Market Street, ALDI, H-E-B, Sprouts) near the user. "
-      + 'Returns item, store, sale price, regular price, % off, unit price, and how the price compares with past weeks. '
-      + 'Call with no query to browse; combine filters to answer questions like "cheapest chicken" or "biggest discounts on produce".',
+    description: "Search this week's grocery sale prices from local store ads. One line per deal: item | store (miles) | price (regular, % off) | usual price | ad end date.",
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Words that must all appear in the item, e.g. "chicken thighs", "eggs", "coffee".' },
-        chain: { type: 'string', enum: CHAINS.map((c) => c.id), description: 'Only this store chain.' },
-        department: { type: 'string', enum: DEPARTMENTS.map((d) => d.id), description: 'Only this store department.' },
-        max_price: { type: 'number', description: 'Only deals priced at or below this many dollars.' },
-        min_percent_off: { type: 'number', description: 'Only deals at least this % below the regular price.' },
-        sort: { type: 'string', enum: ['percent_off', 'price', 'unit_price', 'item'], description: 'Sort order (default percent_off, biggest first).' },
-        limit: { type: 'number', description: 'Max results, 1–100 (default 25).' },
+        query: { type: 'string', description: 'Item words, e.g. "chicken thighs". For raw meat also set department "meat".' },
+        chain: { type: 'string', enum: CHAINS.map((c) => c.id) },
+        department: { type: 'string', enum: DEPARTMENTS.map((d) => d.id) },
+        max_price: { type: 'number' },
+        min_percent_off: { type: 'number' },
+        sort: { type: 'string', enum: ['percent_off', 'price', 'unit_price'], description: 'Default percent_off' },
+        limit: { type: 'number', description: 'Default 10, max 40' },
         ...zipProps,
       },
     },
@@ -78,133 +89,148 @@ const TOOLS: Tool[] = [
       const { zip, radius, lookup } = await area(a);
       trackZip(zip);
       if (isStale(zip) && !getJob(zip)?.running) startIngest(zip);
-      const ws = words(str(a.query));
       const chain = str(a.chain), dept = str(a.department);
       const maxPrice = num(a.max_price), minOff = num(a.min_percent_off);
-      let deals = dealsForDisplay(zip, lookup.stores).filter((d) =>
-        (!ws.length || matches(`${d.item} ${d.canonicals.join(' ')} ${d.deptLabel} ${d.promoText ?? ''}`, ws))
-        && (!chain || d.chain === chain) && (!dept || d.dept === dept)
+      const filtered = dealsForDisplay(zip, lookup.stores).filter((d) => (!chain || d.chain === chain) && (!dept || d.dept === dept)
         && (maxPrice == null || (d.salePrice != null && d.salePrice <= maxPrice))
         && (minOff == null || (d.percentOff ?? 0) >= minOff));
-      const total = deals.length;
-      const sort = str(a.sort) ?? 'percent_off';
+      const { terms, hits } = searchItems(filtered, a.query, (d) => `${d.item} ${d.canonicals.join(' ')} ${d.promoText ?? ''}`);
+      const sort = str(a.sort) ?? (wantsCheapest(str(a.query)) ? 'price' : 'percent_off');
       const inf = (v: number | null | undefined) => v ?? Infinity;
-      if (sort === 'percent_off') deals.sort((x, y) => (y.percentOff ?? -1) - (x.percentOff ?? -1));
-      else if (sort === 'price') deals.sort((x, y) => inf(x.salePrice) - inf(y.salePrice));
-      else if (sort === 'unit_price') deals.sort((x, y) => inf(x.unitPrice) - inf(y.unitPrice));
-      const limit = Math.min(100, Math.max(1, Math.round(num(a.limit) ?? 25)));
-      deals = deals.slice(0, limit);
-      return {
-        zip, radiusMiles: radius, matched: total, showing: deals.length,
-        loading: getJob(zip)?.running ? "This week's ads are still loading; ask again in a minute for complete results." : undefined,
-        deals: deals.map((d) => ({
-          item: d.item, store: d.chainName,
-          location: d.store ? `${d.store.name}, ${d.store.address} (${d.store.distance} mi)` : null,
-          otherNearbyStores: d.otherStores || undefined,
-          price: d.salePrice != null ? `$${d.salePrice.toFixed(2)}${d.priceUnit ? `/${d.priceUnit}` : ''}` : null,
-          promo: d.promoText || undefined,
-          regularPrice: d.regularPrice ?? undefined, percentOff: d.percentOff ?? undefined,
-          unitPrice: d.unitPrice != null ? `$${d.unitPrice}/${d.unitPriceUnit}` : undefined,
-          department: d.deptLabel, limit: d.limit ?? undefined, validThrough: d.validTo?.slice(0, 10) ?? undefined,
-          priceHistory: d.history?.priorWeeks ? { usual: d.history.usual, lowest: d.history.low, weeksSeen: d.history.priorWeeks } : undefined,
-        })),
-      };
+      // Best text match first; then real ingredient matches ("chicken thighs") above brand-name hits
+      // ("Chicken of the Sea"); then the requested order.
+      const ingredient = (d: (typeof filtered)[number]) => (terms.length && matchCount(terms, d.canonicals.join(' ')) < terms.length ? 1 : 0);
+      hits.sort((x, y) => y.score - x.score || ingredient(x.item) - ingredient(y.item) || (
+        sort === 'price' ? inf(x.item.salePrice) - inf(y.item.salePrice)
+          : sort === 'unit_price' ? inf(x.item.unitPrice) - inf(y.item.unitPrice)
+            : (y.item.percentOff ?? -1) - (x.item.percentOff ?? -1)));
+      const deals = hits.map((h) => h.item);
+      const partial = terms.length > 2 && hits.length && hits[0].score < terms.length ? ' No item matched every word; closest matches first.' : '';
+      const shown = deals.slice(0, limitOf(a.limit, 10, 40));
+      const lines = shown.map((d) => {
+        const price = d.salePrice != null ? `${money(d.salePrice)}${d.priceUnit ? `/${d.priceUnit}` : ''}` : '';
+        const parts = [clip(d.item, 70), d.store ? `${d.store.name} ${d.store.distance}mi${d.otherStores ? ` +${d.otherStores} more` : ''}` : d.chainName];
+        let deal = [price, d.promoText ? clip(d.promoText, 40) : ''].filter(Boolean).join(' ');
+        if (d.regularPrice != null) deal += ` (reg ${money(d.regularPrice)}${d.percentOff ? `, ${d.percentOff}% off` : ''})`;
+        if (d.unitPrice != null && !price.startsWith(`${money(d.unitPrice)}/${d.unitPriceUnit}`)) deal += ` [${money(d.unitPrice)}/${d.unitPriceUnit}]`;
+        parts.push(deal);
+        if (d.history?.usual != null) parts.push(`usual ${money(d.history.usual)}${d.history.low != null && d.history.low < d.history.usual ? `, low ${money(d.history.low)}` : ''}`);
+        if (d.limit) parts.push(`limit ${d.limit}`);
+        const end = shortDate(d.validTo);
+        if (end) parts.push(`ends ${end}`);
+        return `- ${parts.join(' | ')}`;
+      });
+      const loading = getJob(zip)?.running ? " This week's ads are still loading; results may be incomplete." : '';
+      const head = `ZIP ${zip}, ${radius} mi: ${deals.length} match${deals.length === 1 ? '' : 'es'}, showing ${shown.length} by ${sort.replace('_', ' ')}.${partial}${loading}`;
+      return deals.length ? `${head}\n${lines.join('\n')}` : `${head} Try a simpler word (e.g. "chicken" or "soda") or another department.`;
     },
   },
   {
     name: 'deals_overview',
-    description: "Summary of this week's ads near the user: which stores are nearby, how many deals each chain and department has, and when each ad was last updated / runs through. Good first call.",
+    description: 'Nearby stores, deal counts by store and department, and when each ad ends. Good first call.',
     inputSchema: { type: 'object', properties: { ...zipProps } },
     async run(a) {
       const { zip, radius, place, lookup } = await area(a);
       const deals = dealsForDisplay(zip, lookup.stores);
-      const count = (key: (d: (typeof deals)[number]) => string) => deals.reduce<Record<string, number>>((m, d) => ((m[key(d)] = (m[key(d)] ?? 0) + 1), m), {});
-      return {
-        zip, place: `${place.city}, ${place.state}`, radiusMiles: radius, totalDeals: deals.length,
-        dealsByStore: count((d) => d.chainName), dealsByDepartment: count((d) => d.deptLabel),
-        ads: chainStatuses(zip, lookup.stores, lookup.errors).filter((c) => c.status !== 'no-stores').map((c) => ({
-          store: c.name, status: c.status, storesNearby: c.storesInRadius, validThrough: c.validThrough?.slice(0, 10) ?? null,
-          updated: c.updatedAt ? new Date(c.updatedAt).toISOString() : null, notes: c.messages.length ? c.messages : undefined,
-        })),
-        nearestStores: lookup.stores.slice(0, 12).map((s) => `${s.name} — ${s.address} (${s.distance} mi)`),
-      };
+      const tally = (key: (d: (typeof deals)[number]) => string) => Object.entries(deals.reduce<Record<string, number>>((m, d) => ((m[key(d)] = (m[key(d)] ?? 0) + 1), m), {}))
+        .sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(', ');
+      const ads = chainStatuses(zip, lookup.stores, lookup.errors).filter((c) => c.status !== 'no-stores')
+        .map((c) => `- ${c.name}: ${c.status}, ${c.storesInRadius} store${c.storesInRadius === 1 ? '' : 's'}${c.validThrough ? `, ends ${shortDate(c.validThrough)}` : ''}`);
+      return [
+        `${place.city}, ${place.state} ${zip}, ${radius} mi: ${deals.length} deals.`,
+        `By store: ${tally((d) => d.chainName)}`,
+        `By department: ${tally((d) => d.deptLabel)}`,
+        'Ads:', ...ads,
+        `Nearest: ${lookup.stores.slice(0, 5).map((s) => `${s.name} ${s.distance}mi`).join(', ')}`,
+      ].join('\n');
     },
   },
   {
     name: 'get_shopping_list',
-    description: "The user's saved Ad Week shopping list (items they added from deals, with quantity, price and store).",
+    description: "The user's saved shopping list.",
     inputSchema: { type: 'object', properties: {} },
-    run: () => saved('default'),
+    run: () => savedText('default', 'Shopping list'),
   },
   {
     name: 'get_watches',
-    description: 'Items the user is watching for a good sale price in Ad Week.',
+    description: 'Items the user is watching for a sale.',
     inputSchema: { type: 'object', properties: {} },
-    run: () => saved('watches'),
+    run: () => savedText('watches', 'Watches'),
   },
   {
     name: 'restaurant_offers',
-    description: 'Current public restaurant deals and coupons (Wendy’s, McDonald’s, Taco Bell, SONIC, Arby’s, Chili’s, Applebee’s…) gathered by Ad Week.',
+    description: 'Current restaurant deals and coupons (fast food and casual chains).',
     inputSchema: {
       type: 'object',
-      properties: { query: { type: 'string', description: 'Words to match in the restaurant or offer, e.g. "taco bell", "free fries".' }, ...zipProps },
+      properties: { query: { type: 'string', description: 'Restaurant or offer words' }, limit: { type: 'number', description: 'Default 15, max 40' }, ...zipProps },
     },
     async run(a) {
       const zip = str(a.zip) ?? defaultZip();
       const radius = num(a.radius) ?? 10;
       const place = await geocodeZip(zip);
       startDiningRefresh(place, radius);
-      const ws = words(str(a.query));
-      const offers = diningSnapshot(place, radius).offers.filter((o) => !ws.length || matches(`${o.brand} ${o.title} ${o.description}`, ws));
-      return {
-        count: offers.length,
-        offers: offers.slice(0, 60).map((o) => ({
-          restaurant: o.brand, offer: o.title, details: o.description || undefined, price: o.priceLabel || undefined, kind: o.kind,
-          code: o.couponCode ?? undefined, days: o.days?.map((d) => DAYS[d]) ?? undefined, validThrough: o.validTo ?? undefined,
-          appRequired: o.appRequired || undefined, terms: o.terms || undefined, source: o.sourceUrl,
-        })),
-      };
+      const offers = searchItems(diningSnapshot(place, radius).offers, a.query, (o) => `${o.brand} ${o.title} ${o.description}`).hits.map((h) => h.item);
+      const shown = offers.slice(0, limitOf(a.limit, 15, 40));
+      if (!offers.length) return 'No current restaurant offers match. (Offers refresh in the background; try again later.)';
+      return [`${offers.length} offers, showing ${shown.length}.`, ...shown.map((o) => {
+        const parts = [`${o.brand}: ${clip(o.title, 80)}`];
+        if (o.priceLabel) parts.push(o.priceLabel);
+        if (o.couponCode) parts.push(`code ${o.couponCode}`);
+        if (o.days?.length) parts.push(o.days.map((d) => DAYS[d].slice(0, 3)).join('/'));
+        if (o.appRequired) parts.push('app only');
+        if (o.validTo) parts.push(`ends ${shortDate(o.validTo)}`);
+        return `- ${parts.join(' | ')}`;
+      })].join('\n');
     },
   },
   {
     name: 'happy_hours_and_specials',
-    description: 'Happy hours and daily food/drink specials at Plano-area restaurants and bars (from the Specials tab).',
+    description: 'Happy hours and daily specials at Plano-area restaurants and bars.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Words to match in the venue name, cuisine or deal, e.g. "margarita", "wings", "sushi".' },
-        day: { type: 'string', enum: DAYS, description: 'Only daily specials on this day.' },
-        city: { type: 'string', description: 'Only venues in this city, e.g. "Plano", "Frisco".' },
-        limit: { type: 'number', description: 'Max venues, 1–60 (default 20).' },
+        query: { type: 'string', description: 'Venue, cuisine or drink/food words, e.g. "margarita"' },
+        day: { type: 'string', enum: DAYS },
+        city: { type: 'string' },
+        limit: { type: 'number', description: 'Default 8, max 30' },
       },
     },
     async run(a) {
       const data = JSON.parse(await readFile(join(config.root, 'public', 'specials-data', 'plano-happy-hours.json'), 'utf8'));
-      const ws = words(str(a.query));
       const day = str(a.day)?.toLowerCase(), city = str(a.city)?.toLowerCase();
-      const venues = (data.venues as any[]).filter((v) => {
-        const specials = (v.daily_specials ?? []).map((s: any) => `${s.day} ${s.special}`).join(' ');
-        return (!city || String(v.city).toLowerCase() === city)
-          && (!day || (v.daily_specials ?? []).some((s: any) => String(s.day).toLowerCase().includes(day)))
-          && (!ws.length || matches(`${v.name} ${v.category} ${(v.happy_hour?.deals ?? []).join(' ')} ${specials}`, ws));
-      });
-      const limit = Math.min(60, Math.max(1, Math.round(num(a.limit) ?? 20)));
-      return {
-        dataAsOf: data.generated_date, matched: venues.length,
-        venues: venues.slice(0, limit).map((v) => ({
-          name: v.name, category: v.category, address: v.address, phone: v.phone ?? undefined, website: v.website ?? undefined,
-          happyHour: v.happy_hour ?? undefined,
-          dailySpecials: (day ? v.daily_specials?.filter((s: any) => String(s.day).toLowerCase().includes(day)) : v.daily_specials) || undefined,
-        })),
-      };
+      const onDay = (s: any) => !day || String(s.day).toLowerCase().includes(day) || /every ?day|daily/i.test(String(s.day));
+      const inArea = (data.venues as any[]).filter((v) => (!city || String(v.city).toLowerCase() === city) && (!day || (v.daily_specials ?? []).some(onDay)));
+      const venues = searchItems(inArea, a.query, (v) =>
+        `${v.name} ${v.category} ${(v.happy_hour?.deals ?? []).join(' ')} ${(v.daily_specials ?? []).map((s: any) => s.special).join(' ')}`).hits.map((h) => h.item);
+      const shown = venues.slice(0, limitOf(a.limit, 8, 30));
+      if (!venues.length) return 'No venues match. Try fewer words, or drop the day/city filter.';
+      return [`${venues.length} venues, showing ${shown.length} (data as of ${data.generated_date}).`, ...shown.map((v) => {
+        const hh = v.happy_hour ? ` HH ${[v.happy_hour.days, v.happy_hour.time].filter(Boolean).join(' ')}: ${clip((v.happy_hour.deals ?? []).join('; '), 120)}.` : '';
+        const specials = (v.daily_specials ?? []).filter(onDay).slice(0, 3).map((s: any) => `${String(s.day).slice(0, 3)}: ${clip(String(s.special), 80)}`);
+        return `- ${v.name} (${v.category}, ${v.city}).${hh}${specials.length ? ` Specials: ${specials.join('; ')}` : ''}`;
+      })].join('\n');
     },
   },
 ];
+
 const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 
-function saved(id: string) {
-  const row = db.prepare('SELECT body, updated_at FROM lists WHERE id = ?').get(id) as { body: string; updated_at: number } | undefined;
-  return { items: row ? JSON.parse(row.body) : [], updated: row ? new Date(row.updated_at).toISOString() : null };
+/** The shopping list or watches as one short line per item (list items come from public/app.js fromDeal). */
+function savedText(id: string, label: string) {
+  const row = db.prepare('SELECT body FROM lists WHERE id = ?').get(id) as { body: string } | undefined;
+  const items: any[] = row ? JSON.parse(row.body) : [];
+  if (!items.length) return `${label}: empty.`;
+  const lines = items.map((x) => {
+    if (id === 'watches') return `- ${x.label ?? x.query ?? x.canonical}${x.maxPrice != null ? ` (target ${money(x.maxPrice)}${x.unit ? `/${x.unit}` : ''})` : ''}`;
+    const parts = [`${x.checked ? '[x] ' : ''}${clip(String(x.title ?? x.label ?? x.name ?? 'item'), 70)}`];
+    if (x.qty != null && x.qty !== 1) parts.push(`qty ${x.qty}`);
+    if (x.price != null) parts.push(`${money(x.price)}${x.priceUnit ? `/${x.priceUnit}` : ''}`);
+    const store = x.store?.name ?? x.chainName;
+    if (store) parts.push(store);
+    if (x.validTo) parts.push(`ends ${shortDate(x.validTo)}`);
+    return `- ${parts.join(' | ')}`;
+  });
+  return `${label} (${items.length}${id === 'default' ? `, ${items.filter((x) => x.checked).length} checked off` : ''}):\n${lines.join('\n')}`;
 }
 
 // ---------- JSON-RPC ----------
@@ -223,9 +249,8 @@ export async function handleRpc(msg: Rpc): Promise<object | null> {
         protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[1],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'ad-week', title: 'Ad Week deals', version: '0.1.0' },
-        instructions: "Ad Week knows this week's grocery sale prices from DFW weekly ads, the user's shopping list and watches, "
-          + 'restaurant deals, and Plano-area happy hours. Start with deals_overview or search_deals. Prices are from store ads; '
-          + 'mention the store and when the ad ends. ZIP defaults to the one the user last used in the app.',
+        instructions: "This week's DFW grocery ad prices, the user's list and watches, restaurant deals, and Plano happy hours. "
+          + 'Use search_deals with a short query; name the store and ad end date in answers.',
       });
     }
     case 'ping':
@@ -237,7 +262,7 @@ export async function handleRpc(msg: Rpc): Promise<object | null> {
       if (!tool) return fail(msg.id, -32602, `Unknown tool: ${msg.params?.name}`);
       try {
         const out = await tool.run(msg.params?.arguments ?? {});
-        return ok(msg.id, { content: [{ type: 'text', text: JSON.stringify(out, null, 1) }] });
+        return ok(msg.id, { content: [{ type: 'text', text: typeof out === 'string' ? out : JSON.stringify(out) }] });
       } catch (e: any) {
         if (!(e instanceof UserError)) console.error(`[mcp] ${tool.name}:`, e);
         return ok(msg.id, { content: [{ type: 'text', text: e.message || String(e) }], isError: true });
