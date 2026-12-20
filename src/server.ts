@@ -15,6 +15,7 @@ import { DEPARTMENTS } from './departments.ts';
 import { seedHistoryFromCache } from './history.ts';
 import { getProductImage } from './images.ts';
 import { diningSnapshot, startDiningRefresh } from './dining/service.ts';
+import { handleMcp } from './mcp.ts';
 
 const PUBLIC = join(config.root, 'public');
 const TYPES: Record<string, string> = {
@@ -212,7 +213,8 @@ async function serveStatic(res: ServerResponse, pathname: string) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
   try {
-    if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
+    if (url.pathname === '/mcp') await handleMcp(req, res);
+    else if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
     else await serveStatic(res, url.pathname);
   } catch (e: any) {
     if (e instanceof UserError) return send(res, e.status, { error: e.message });
