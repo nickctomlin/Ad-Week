@@ -17,6 +17,7 @@ import { CHAINS } from './sources/types.ts';
 import { DEPARTMENTS } from './departments.ts';
 import { diningSnapshot, startDiningRefresh } from './dining/service.ts';
 import { matchCount, minMatches, parseQuery, wantsCheapest } from './search.ts';
+import { callerOf, noteClient, recordCall, type Caller } from './mcp-log.ts';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const RADII = [5, 10, 15, 25];
@@ -273,6 +274,28 @@ export async function handleRpc(msg: Rpc): Promise<object | null> {
   }
 }
 
+/** Answer one message and record it for the MCP activity page (pings and notifications aren't recorded). */
+export async function answer(msg: Rpc, caller: Caller): Promise<object | null> {
+  const started = performance.now();
+  if (msg?.method === 'initialize') noteClient(caller, msg.params?.clientInfo);
+  const out: any = await handleRpc(msg);
+  if (!out || msg?.method === 'ping') return out;
+  const isCall = msg?.method === 'tools/call';
+  const result = out.result;
+  recordCall(caller, {
+    method: typeof msg?.method === 'string' ? msg.method : 'invalid',
+    tool: isCall ? String(msg.params?.name ?? '') || null : null,
+    args: isCall ? (msg.params?.arguments ?? {}) : undefined,
+    status: out.error || result?.isError ? 'error' : 'ok',
+    durationMs: performance.now() - started,
+    output: out.error ? out.error.message
+      : isCall ? result?.content?.[0]?.text ?? null
+        : msg.method === 'tools/list' ? `Listed ${result.tools.length} tools`
+          : msg.method === 'initialize' ? `Connected (protocol ${result.protocolVersion})` : null,
+  });
+  return out;
+}
+
 function reply(res: ServerResponse, status: number, body?: unknown) {
   res.writeHead(status, body === undefined ? {} : { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(body === undefined ? undefined : JSON.stringify(body));
@@ -290,10 +313,17 @@ function keyMatches(token: string, req: IncomingMessage) {
 /** HTTP entry for /mcp. */
 export async function handleMcp(req: IncomingMessage, res: ServerResponse) {
   // Block web pages from other sites calling this from a browser (DNS-rebinding protection).
+  const caller = callerOf(req);
   const origin = req.headers.origin;
-  if (origin && new URL(origin).host !== req.headers.host) return reply(res, 403, fail(null, -32000, 'Forbidden origin'));
+  let foreign = true;
+  try { foreign = !!origin && new URL(origin).host !== req.headers.host; } catch { /* unparseable Origin counts as foreign */ }
+  if (origin && foreign) {
+    recordCall(caller, { method: 'forbidden-origin', status: 'denied', durationMs: 0, output: `Blocked a browser request from ${origin.slice(0, 100)}` });
+    return reply(res, 403, fail(null, -32000, 'Forbidden origin'));
+  }
   const token = process.env.ADWEEK_MCP_TOKEN;
   if (token && !keyMatches(token, req)) {
+    recordCall(caller, { method: 'unauthorized', status: 'denied', durationMs: 0, output: 'Missing or wrong API key' });
     res.setHeader('WWW-Authenticate', 'Bearer realm="ad-week"');
     return reply(res, 401, fail(null, -32001, 'Unauthorized: send the Ad Week API key as "Authorization: Bearer <key>" or "X-API-Key: <key>".'));
   }
@@ -313,9 +343,9 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse) {
     return reply(res, 400, fail(null, -32700, 'Parse error'));
   }
   if (Array.isArray(body)) {
-    const out = (await Promise.all(body.map(handleRpc))).filter(Boolean);
+    const out = (await Promise.all(body.map((m) => answer(m, caller)))).filter(Boolean);
     return out.length ? reply(res, 200, out) : reply(res, 202);
   }
-  const out = await handleRpc(body);
+  const out = await answer(body, caller);
   return out ? reply(res, 200, out) : reply(res, 202);
 }

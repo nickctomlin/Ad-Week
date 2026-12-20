@@ -137,6 +137,24 @@ CREATE TABLE IF NOT EXISTS product_images (
   fetched_at INTEGER NOT NULL
 );
 
+-- Every MCP request an AI agent makes (see mcp.ts), for the MCP activity page. Pruned to the newest rows.
+CREATE TABLE IF NOT EXISTS mcp_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,          -- ms since epoch
+  method TEXT NOT NULL,         -- 'tools/call', 'initialize', 'tools/list', 'unauthorized', …
+  tool TEXT,
+  args TEXT,                    -- JSON
+  status TEXT NOT NULL,         -- 'ok' | 'error' | 'denied'
+  duration_ms INTEGER NOT NULL,
+  out_chars INTEGER NOT NULL,   -- size of what the agent received
+  output TEXT,                  -- the text it received (capped)
+  user TEXT,                    -- Tailscale user, when the request came through Tailscale
+  ip TEXT,
+  client TEXT,                  -- the app's own name from MCP initialize, e.g. "BonzAI 1.2"
+  user_agent TEXT
+);
+CREATE INDEX IF NOT EXISTS mcp_calls_at ON mcp_calls(at);
+
 -- Independent restaurant offers and area discovery cache; grocery records are unaffected.
 CREATE TABLE IF NOT EXISTS dining_cache (
   key TEXT PRIMARY KEY,

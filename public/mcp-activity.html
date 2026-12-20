@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>MCP activity · Ad Week</title>
+  <meta name="theme-color" content="#1f7a4d" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <script>
+    // Same light/dark choice as the main app.
+    try { const t = JSON.parse(localStorage.getItem('adweek:theme')); if (t) document.documentElement.dataset.theme = t; } catch {}
+  </script>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="mcp-activity.css" />
+</head>
+<body class="mcpa">
+  <header class="appbar">
+    <a class="brand" href="./" aria-label="Back to Ad Week">
+      <span class="brand-mark" aria-hidden="true">A</span>
+      <span class="brand-text"><b>MCP activity</b><small>What AI agents ask Ad Week</small></span>
+    </a>
+    <span class="spacer"></span>
+    <label class="mcpa-range">
+      <span class="sr-only">Time range</span>
+      <select id="range">
+        <option value="1">Last 24 hours</option>
+        <option value="7" selected>Last 7 days</option>
+        <option value="30">Last 30 days</option>
+      </select>
+    </label>
+    <button id="refresh" class="icon-btn" type="button" aria-label="Refresh now" title="Refresh now">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+    </button>
+  </header>
+
+  <main class="mcpa-main">
+    <p id="status" class="mcpa-status muted small" role="status">Loading…</p>
+
+    <section class="mcpa-stats" aria-label="Totals" id="stats"></section>
+
+    <div class="mcpa-side">
+      <section class="mcpa-card" aria-labelledby="h-callers">
+        <h2 id="h-callers">Who's calling</h2>
+        <div id="callers" class="mcpa-callers"></div>
+      </section>
+      <section class="mcpa-card" aria-labelledby="h-tools">
+        <h2 id="h-tools">Calls by tool</h2>
+        <div id="tools" class="mcpa-bars"></div>
+      </section>
+    </div>
+
+    <section class="mcpa-card" aria-labelledby="h-calls">
+      <div class="mcpa-calls-head">
+        <h2 id="h-calls">Recent calls</h2>
+        <div id="filters" class="mcpa-filters"></div>
+      </div>
+      <div id="calls" class="mcpa-calls"></div>
+    </section>
+
+    <p class="muted small mcpa-foot">
+      Updates every 15 seconds while this page is open. The log keeps the newest 5,000 requests; the API key is never stored.
+      Token counts are estimates.
+    </p>
+  </main>
+
+  <script type="module" src="mcp-activity.js"></script>
+</body>
+</html>

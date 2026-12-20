@@ -16,6 +16,7 @@ import { seedHistoryFromCache } from './history.ts';
 import { getProductImage } from './images.ts';
 import { diningSnapshot, startDiningRefresh } from './dining/service.ts';
 import { handleMcp } from './mcp.ts';
+import { activity, callOutput } from './mcp-log.ts';
 
 const PUBLIC = join(config.root, 'public');
 const TYPES: Record<string, string> = {
@@ -94,6 +95,21 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL) {
       const now = Date.now();
       db.prepare('INSERT OR REPLACE INTO lists (id, body, updated_at) VALUES (?, ?, ?)').run(SAVED[url.pathname], json, now);
       return send(res, 200, { updatedAt: now });
+    }
+
+    // What AI agents have asked the MCP server (public/mcp-activity.html).
+    case 'GET /api/mcp-activity': {
+      const id = Number(url.searchParams.get('id'));
+      if (id) {
+        const call = callOutput(id);
+        if (!call) throw new UserError('That call is no longer in the log.', 404);
+        return send(res, 200, call);
+      }
+      const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 7));
+      return send(res, 200, activity({
+        since: Date.now() - days * 24 * HOUR, limit: Number(url.searchParams.get('limit')) || 200,
+        tool: url.searchParams.get('tool'), who: url.searchParams.get('who'),
+      }));
     }
 
     case 'GET /api/config':

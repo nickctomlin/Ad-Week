@@ -164,6 +164,14 @@ Without a key, anyone on your network or tailnet could query the endpoint.
 
 If an app can only launch local (stdio) MCP servers, bridge to the URL with `npx mcp-remote <url> --header "Authorization: Bearer <key>"`.
 
+**See what agents are asking:** open `/mcp-activity.html` on the app's address, or use the **AI agent activity** link at the bottom of the app. The page shows:
+- every request, with its arguments and the exact text the agent received
+- who made it: the Tailscale user for requests through your `ts.net` address, otherwise the device's IP address, plus the app's own name (e.g. "BonzAI 2.1")
+- token size and response time for each call
+- denied attempts with a missing or wrong key
+
+The log keeps the newest 5,000 requests and never stores the API key. Like the rest of the app, the page itself has no login, so anyone who can open Ad Week can see it.
+
 **Check it from the server:**
 
 ```bash

@@ -1,0 +1,89 @@
+/* MCP activity page (mcp-activity.html). Uses the color tokens from styles.css. */
+body.mcpa { padding-bottom: env(safe-area-inset-bottom); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.mcpa-main { max-width: 1120px; margin: 0 auto; padding: 16px 16px 32px; display: grid; gap: 16px; }
+.mcpa-status { margin: 0; min-height: 1.2em; }
+.mcpa-status.bad { color: var(--bad); }
+
+.mcpa-range select {
+  font: inherit; font-size: .85rem; color: var(--text); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; height: 38px; padding: 0 10px; cursor: pointer;
+}
+
+.mcpa-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); padding: 16px; min-width: 0; }
+.mcpa-card h2 { margin-bottom: 10px; }
+
+/* Stat tiles */
+.mcpa-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.mcpa-stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; box-shadow: var(--shadow-sm); }
+.mcpa-stat b { display: block; font-size: 1.5rem; font-weight: 750; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.mcpa-stat span { font-size: .78rem; color: var(--muted); }
+.mcpa-stat.bad b { color: var(--bad); }
+
+.mcpa-side { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 760px) { .mcpa-side { grid-template-columns: 1fr; } }
+
+/* Callers */
+.mcpa-callers { display: grid; gap: 6px; }
+.mcpa-caller {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; text-align: left; width: 100%;
+  font: inherit; color: inherit; background: var(--surface-2); border: 1px solid transparent; border-radius: var(--radius-sm); padding: 8px 10px; cursor: pointer;
+}
+.mcpa-caller:hover { border-color: var(--border-strong); }
+.mcpa-caller[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.mcpa-caller .name { font-weight: 650; overflow-wrap: anywhere; }
+.mcpa-caller .meta { grid-column: 1 / -1; font-size: .78rem; color: var(--muted); overflow-wrap: anywhere; }
+.mcpa-caller .count { font-variant-numeric: tabular-nums; font-weight: 650; }
+
+/* Tool bars */
+.mcpa-bars { display: grid; gap: 6px; }
+.mcpa-bar {
+  position: relative; display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; font: inherit; font-size: .88rem; color: inherit;
+  background: none; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 6px 10px; cursor: pointer; overflow: hidden; isolation: isolate;
+}
+.mcpa-bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--w); background: var(--accent-soft); z-index: -1; border-radius: inherit; }
+.mcpa-bar:hover { border-color: var(--border-strong); }
+.mcpa-bar[aria-pressed="true"] { border-color: var(--accent); }
+.mcpa-bar code { font-size: .85rem; overflow-wrap: anywhere; }
+.mcpa-bar span { font-variant-numeric: tabular-nums; font-weight: 650; }
+
+/* Calls */
+.mcpa-calls-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.mcpa-calls-head h2 { margin: 0; }
+.mcpa-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcpa-chip { font: inherit; font-size: .78rem; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
+.mcpa-chip:hover { border-color: var(--border-strong); }
+
+.mcpa-calls { display: grid; }
+.mcpa-row { border-top: 1px solid var(--border); }
+.mcpa-row:first-child { border-top: 0; }
+.mcpa-row > button {
+  display: grid; grid-template-columns: 92px minmax(120px, 1.1fr) minmax(130px, .9fr) minmax(160px, 1.6fr) 120px; gap: 4px 12px; align-items: baseline;
+  width: 100%; padding: 10px 4px; font: inherit; font-size: .88rem; color: inherit; text-align: left; background: none; border: 0; cursor: pointer;
+}
+.mcpa-row > button:hover { background: var(--surface-2); }
+.mcpa-row .time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mcpa-row .who { min-width: 0; overflow-wrap: anywhere; }
+.mcpa-row .who small { display: block; color: var(--muted); font-size: .76rem; }
+.mcpa-row .what code { font-weight: 650; font-size: .86rem; overflow-wrap: anywhere; }
+.mcpa-row .args { color: var(--text-2); min-width: 0; overflow-wrap: anywhere; }
+.mcpa-row .result { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.mcpa-row .result small { color: var(--muted); font-size: .76rem; }
+.mcpa-out { margin: 0 4px 12px; }
+.mcpa-out pre {
+  margin: 0; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font: .8rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto;
+}
+.mcpa-out p { margin: 6px 0 0; }
+.mcpa-empty { padding: 18px 4px; color: var(--muted); }
+.mcpa-empty code { color: var(--text); overflow-wrap: anywhere; }
+.mcpa-foot { margin: 0; }
+
+@media (max-width: 760px) {
+  .mcpa-row > button { grid-template-columns: 1fr auto; }
+  .mcpa-row .time { grid-column: 2; grid-row: 1; text-align: right; }
+  .mcpa-row .what { grid-column: 1; grid-row: 1; }
+  .mcpa-row .who, .mcpa-row .args { grid-column: 1 / -1; }
+  .mcpa-row .result { grid-column: 1 / -1; justify-content: flex-start; }
+}

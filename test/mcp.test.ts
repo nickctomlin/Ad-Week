@@ -85,3 +85,50 @@ test('list, watches, overview and happy hours answer in short text', async () =>
   assert.match(overview, /75024, 10 mi: 2 deals\./);
   assert.match(overview, /By store: ALDI 2/);
 });
+
+test('calls are logged with who made them, never with the API key', async () => {
+  const { answer } = await import('../src/mcp.ts');
+  const { activity, callOutput } = await import('../src/mcp-log.ts');
+  db.exec('DELETE FROM mcp_calls');
+  const caller = { user: 'Nick (nick@example.com)', ip: '100.1.2.3', client: null, userAgent: 'BonzAI/2' };
+  await answer({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'BonzAI', version: '2.1' } } }, caller);
+  await answer({ jsonrpc: '2.0', method: 'notifications/initialized' }, caller);
+  await answer({ jsonrpc: '2.0', id: 2, method: 'ping' }, caller);
+  await answer({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'search_deals', arguments: { query: 'apples' } } }, caller);
+  await answer({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'search_deals', arguments: { zip: 'abc' } } }, caller);
+
+  const a = activity();
+  assert.deepEqual(a.calls.map((c) => [c.method, c.tool, c.status]), [
+    ['tools/call', 'search_deals', 'error'], ['tools/call', 'search_deals', 'ok'], ['initialize', null, 'ok']]);
+  assert.equal(a.calls[1].client, 'BonzAI 2.1');
+  assert.deepEqual(a.calls[1].args, { query: 'apples' });
+  assert.deepEqual(a.callers.map((c) => [c.who, c.calls]), [['Nick (nick@example.com)', 3]]);
+  assert.equal(a.summary.toolCalls, 2);
+  assert.equal(a.summary.errors, 1);
+  assert.match(callOutput(a.calls[1].id)!.output!, /Honeycrisp Apples/);
+  assert.deepEqual(activity({ tool: 'initialize' }).calls.length, 1);
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM mcp_calls').all()).includes('testkey'));
+});
+
+test('the HTTP handler names Tailscale users and records rejected keys', async () => {
+  const { handleMcp } = await import('../src/mcp.ts');
+  const { activity } = await import('../src/mcp-log.ts');
+  const { Readable } = await import('node:stream');
+  db.exec('DELETE FROM mcp_calls');
+  process.env.ADWEEK_MCP_TOKEN = 'testkey';
+  const send = async (headers: Record<string, string>, body: object) => {
+    const req: any = Readable.from([JSON.stringify(body)]);
+    Object.assign(req, { method: 'POST', headers: { host: 'x', ...headers }, socket: { remoteAddress: '::ffff:192.168.50.20' } });
+    let status = 0;
+    const res: any = { setHeader() {}, writeHead(s: number) { status = s; }, end() {} };
+    await handleMcp(req, res);
+    return status;
+  };
+  assert.equal(await send({ 'x-api-key': 'testkey', 'tailscale-user-login': 'nick@example.com', 'tailscale-user-name': 'Nick%20T' },
+    { jsonrpc: '2.0', id: 1, method: 'tools/list' }), 200);
+  assert.equal(await send({ authorization: 'Bearer wrong' }, { jsonrpc: '2.0', id: 1, method: 'tools/list' }), 401);
+  delete process.env.ADWEEK_MCP_TOKEN;
+  const calls = activity().calls;
+  assert.deepEqual(calls.map((c) => [c.who, c.method, c.status]), [
+    ['192.168.50.20', 'unauthorized', 'denied'], ['Nick T (nick@example.com)', 'tools/list', 'ok']]);
+});
